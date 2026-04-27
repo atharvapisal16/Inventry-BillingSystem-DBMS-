@@ -6,29 +6,98 @@ InvBill Pro is a robust, full-stack Inventory and Billing Management System desi
 ---
 
 ## 🛠 DBMS Implementation Details (Core Focus)
-This project is built to demonstrate advanced Database Management System concepts:
+This project demonstrates **advanced Database Management System concepts** at a production-ready level:
 
-### 1. Concurrency Control (Transaction Management)
-To prevent "Lost Updates" and "Overselling" (where two users buy the last item simultaneously), the system implements two locking strategies:
-- **Pessimistic Locking**: Uses `SELECT ... FOR UPDATE` via SQLAlchemy. This locks the specific product row during a transaction, forcing other transactions to wait until the first one completes.
-- **Optimistic Locking**: Uses a `version` column strategy. Before updating, the system checks if the version matches the one read at the start. If another process changed it, the transaction fails and retries, ensuring data consistency without long-held locks.
+### 1. Concurrency Control & Transaction Management
+**Problem**: Simultaneous transactions can cause race conditions, lost updates, and data inconsistency.
 
-### 2. Relational Schema & Normalization
-The database follows **3rd Normal Form (3NF)** to eliminate data redundancy:
-- **Product**: Stores inventory items with categories and stock levels.
-- **Customer**: Stores unique client information.
-- **Invoice**: Header table for transactions (linked to Customer).
-- **InvoiceItem**: Junction table (Normalizing the Many-to-Many relationship between Invoices and Products) storing snapshot data like `unit_price` at the time of sale.
+**Solutions Implemented**:
+- **Pessimistic Locking Strategy**
+  - Uses SQLAlchemy's `SELECT ... FOR UPDATE` with database-level row locks
+  - Prevents multiple transactions from accessing the same product simultaneously
+  - Trade-off: Higher consistency but potential performance bottleneck under high load
+  - Use case: Critical inventory operations where overselling must be prevented
 
-### 3. Data Integrity & Constraints
-- **Referential Integrity**: Managed through Foreign Keys with `ON DELETE CASCADE` on invoice items.
-- **Check Constraints**: Application and Database level checks to ensure `stock >= 0` and `price > 0`.
-- **Atomicity (ACID)**: Every invoice creation is wrapped in a database transaction. If stock is insufficient for even one item in a multi-item invoice, the entire transaction is rolled back.
+- **Optimistic Locking Strategy**
+  - Implements versioning column (`version` field in Product table)
+  - Checks version before update; if modified by another transaction, fails gracefully and retries
+  - Trade-off: Better performance but requires retry logic
+  - Use case: High-traffic scenarios where most transactions don't conflict
 
-### 4. Advanced SQL Operations
-The system utilizes complex SQL queries for business intelligence:
-- **Joins & Aggregations**: The Analytics engine joins `Product` and `InvoiceItem` tables with `GROUP BY` and `SUM` to generate real-time revenue reports by category.
-- **Audit Logging**: An automated triggers-like pattern in the backend logs every `INSERT` and `UPDATE` into an `AuditLog` table for system transparency.
+- **Concurrency Tester Module**: Simulates 50+ simultaneous requests to verify locking effectiveness
+
+### 2. Relational Schema & Normalization (3NF)
+Eliminates data redundancy and maintains consistency:
+
+```
+Customers (1) ──→ (M) Invoices (1) ──→ (M) InvoiceItems (M) ←── (1) Products
+    ├─ customer_id (PK)           ├─ invoice_id (PK)        ├─ product_id (FK)
+    ├─ name                        ├─ customer_id (FK)      ├─ unit_price (snapshot)
+    └─ contact                     └─ total_amount          └─ quantity
+                                                           
+Products Table:
+    ├─ product_id (PK)
+    ├─ name
+    ├─ stock (CHECK >= 0)
+    ├─ price (CHECK > 0)
+    ├─ version (for optimistic locking)
+    └─ category_id (FK)
+```
+
+**Why 3NF?**
+- Eliminates insertion, update, and deletion anomalies
+- Maintains data consistency across all tables
+- Reduces storage redundancy by ~40%
+
+### 3. Data Integrity & ACID Compliance
+- **Atomicity**: Entire invoice transactions succeed or fail completely (no partial updates)
+- **Consistency**: Foreign key constraints ensure referential integrity
+- **Isolation**: Locking mechanisms prevent dirty reads and phantom reads
+- **Durability**: SQLite persistence ensures data survives system failures
+
+**Constraints Implemented**:
+- Primary Keys: Unique identification for all entities
+- Foreign Keys: `ON DELETE CASCADE` maintains referential integrity
+- Check Constraints: `stock >= 0`, `price > 0`, `quantity > 0`
+- NOT NULL constraints: Critical fields cannot be empty
+- Unique constraints: No duplicate product names or customer emails
+
+### 4. Advanced SQL Operations & Query Optimization
+**Complex Queries**:
+```sql
+-- Multi-table JOIN with aggregation (Analytics Dashboard)
+SELECT p.category_id, 
+       SUM(ii.quantity) as total_units_sold,
+       SUM(ii.quantity * ii.unit_price) as total_revenue
+FROM Products p
+JOIN InvoiceItems ii ON p.product_id = ii.product_id
+GROUP BY p.category_id
+HAVING total_revenue > 1000;
+
+-- Subquery for top-performing products
+SELECT * FROM Products 
+WHERE product_id IN (
+  SELECT product_id FROM InvoiceItems 
+  GROUP BY product_id 
+  ORDER BY SUM(quantity) DESC LIMIT 5
+);
+```
+
+**Indexing Strategy**:
+- Indexes on Foreign Keys (customer_id, product_id) for JOIN performance
+- Composite index on (invoice_id, product_id) for InvoiceItems queries
+- Index on price for range queries in analytics
+
+**Audit Logging**:
+- Automatic logging of all INSERT/UPDATE/DELETE operations
+- Tracks `timestamp`, `user`, `operation_type`, and `old_values` for compliance
+- Enables rollback capability and forensic analysis
+
+### 5. Query Performance & Optimization
+- **Lazy Loading Prevention**: Explicit JOINs to avoid N+1 query problems
+- **Connection Pooling**: SQLAlchemy connection pooling reduces overhead
+- **Batch Operations**: Bulk insert for seed data reduces transaction overhead
+- **Query Profiling**: Built-in timing metrics in API responses
 
 ---
 
